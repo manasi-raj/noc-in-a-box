@@ -1,0 +1,185 @@
+NOC IN A BOX - FINAL REPORT
+
+Goal: practise NOC L1 monitoring, troubleshooting and incident
+records in a small home lab.
+
+Real: Ubuntu 24.04 VM (NOC-SRV1, 192.168.56.10) in VirtualBox
+with Zabbix 7.0.32, SNMP, rsyslog, chrony and UFW. Wireshark
+and Nmap were run in the lab.
+
+Simulated: Head Office and 2 branches with OSPF, in Cisco
+Packet Tracer. It is not connected to the VM.
+
+Contents: incident table, 10 incident records, SNMP hardening.
+
+
+INCIDENT TABLE - NOC in a Box (10 incidents)
+No. | Incident                          | Type                                   | Where            | Evidence prefix
+1   | Apache stopped                    | REAL                                   | NOC-SRV1         | m7-01
+2   | Wrong SNMP community              | REAL                                   | NOC-SRV1, Zabbix | m7-02
+3   | Disk filling                      | REAL                                   | NOC-SRV1         | m7-03
+4   | High CPU                          | REAL                                   | NOC-SRV1         | m7-04
+5   | Clock drift, chrony stopped       | REAL (chrony stop) + SIMULATED (drift) | NOC-SRV1         | m7-05
+6   | SSH blocked by UFW                | REAL                                   | NOC-SRV1         | m7-06
+7   | Wrong IP in netplan               | REAL                                   | NOC-SRV1         | m7-07
+8   | Switch port shutdown (BR1-SW1)    | SIMULATED                              | Packet Tracer    | m7-08
+9   | Wrong VLAN on a port (HO-SW1)     | SIMULATED                              | Packet Tracer    | m7-09
+10  | OSPF neighbor down (BR-R1)        | SIMULATED                              | Packet Tracer    | m7-10
+
+Notes:
+- Full written records for all 10 incidents are below.
+- Incident 5: the 10-minute drift was forced with a command, so that part is simulated. Stopping chrony was real.
+- Incidents 8 to 10 use Packet Tracer. Nothing there is real hardware.
+ 
+INCIDENT 1 - Apache stopped (REAL, tested on NOC-SRV1, 29 Nov 2026)
+Symptom: the web server on port 80 did not answer. curl gave "Failed to connect to 192.168.56.10 port 80 ... Couldn't connect to server" (m7-01-problem).
+Baseline: apache2 was active and curl returned HTTP/1.1 200 OK, Apache/2.4.58 (m7-01-before).
+How I made it: sudo systemctl stop apache2.
+Diagnosis: systemctl status apache2 showed inactive (dead) since 06:48:05 UTC. The service was still enabled and it was a clean stop (status=0/SUCCESS). So nobody crashed it. It was stopped.
+Fix: sudo systemctl start apache2.
+Verify: apache2 active and curl returned HTTP/1.1 200 OK at 06:53:18 GMT (m7-01-fixed). This test was run from the VM itself, not from Windows.
+Not checked: Zabbix did not monitor Apache with the current template, so there was no alert. The proof comes from commands.
+Files: m7-01-before, m7-01-problem, m7-01-fixed
+Lesson: when a website does not answer, check the service status first, then start it and test again.
+
+INCIDENT 2 - Wrong SNMP community (REAL, tested on NOC-SRV1 and Zabbix, 29 Nov 2026)
+Symptom: snmpget with community noclab gave "Timeout: No Response from 192.168.56.10." (m7-02-problem).
+ In Zabbix the SNMP badge of NOC-SRV1-SNMP turned red and a Warning problem "Linux: No SNMP data collection" appeared, started 06:38:42 PM (m7-02-zabbix-problem, m7-02-zabbix-problems).
+Baseline: snmpget -c noclab returned "noc-srv1". Zabbix host NOC-SRV1-SNMP (192.168.56.10:161, template Linux by SNMP, 67 items, 21 triggers) had a green SNMP badge (m7-02-before, m7-02-before-zabbix).
+How I made it: backed up /etc/snmp/snmpd.conf to /root/snmpd.conf.before-incident-2, changed line 90 to "rocommunity noclab-wrong 192.168.56.0/24", restarted snmpd.
+Diagnosis: snmpd was active, so the service was running. The community in the config no longer matched noclab. The default public lines 71 and 72 were unchanged.
+ The Zabbix server itself (ZBX) stayed green, so only the SNMP check failed.
+Fix: restored the backup to /etc/snmp/snmpd.conf, restarted snmpd. Line 90 was "rocommunity noclab 192.168.56.0/24" again.
+Verify: snmpget -c noclab returned "noc-srv1" (m7-02-fixed). The Zabbix problem went RESOLVED at 06:50:42 PM, total duration 12 minutes (m7-02-zabbix-recovered). The Hosts page at 06:53 PM showed the SNMP badge green again.
+Note: the backup file is still on the VM.
+Files: m7-02-before, m7-02-before-zabbix, m7-02-problem, m7-02-zabbix-problem, m7-02-zabbix-problems, m7-02-fixed, m7-02-zabbix-recovered
+Lesson: if SNMP times out but snmpd is running, compare the community in the config with the one the monitoring tool uses.
+
+INCIDENT 3 - Disk filling up (REAL, tested on NOC-SRV1, 5 Dec 2026)
+Symptom: disk usage on / rose from 39% to 52% (m7-03-problem).
+Baseline: df -h / showed 16G size, 5.8G used, 9.2G available, 39%. All five services were active after boot (apache2, snmpd, zabbix-server, chrony, rsyslog). The "before" df output is shown inside m7-03-problem.
+How I made it: sudo fallocate -l 2G /var/tmp/runaway.log (a test file, not a real log growing).
+Diagnosis: df -h / showed 7.8G used, 7.2G available, 52%. du -xh / --max-depth=1 showed /var at 3.1G. du on /var showed /var/tmp at 2.1G. ls -lh /var/tmp showed runaway.log, 2.0G, owner root (m7-03-cause).
+Fix: sudo rm /var/tmp/runaway.log.
+Verify: ls said "No such file or directory" and df -h / was back to 5.8G used, 9.2G available, 39% (m7-03-fixed).
+Not checked: no Zabbix alert was expected or checked at 52%. fallocate reserves space at once, so a real runaway log would grow slowly. The growth of the VM disk file on Windows was not measured.
+Files: m7-03-problem, m7-03-cause, m7-03-fixed
+Lesson: when a disk fills, find the biggest folder with du, go one level deeper each time, and confirm the file with ls before deleting.
+
+INCIDENT 4 - High CPU (REAL, tested on NOC-SRV1, 5 Dec 2026)
+Symptom: the load average rose. At 13:32:33 it was 0.84, 0.36, 0.29 (m7-04-problem).
+Baseline: nproc = 2 cores. At 13:30:30 the load average was 0.13, 0.19, 0.24 (m7-04-before).
+How I made it: started two background jobs, "timeout 300 yes > /dev/null". The 300-second timeout was a safety net.
+Diagnosis: ps sorted by CPU showed two "yes" processes at 97.4% and 95.6%. mysqld was at 2.7%. One ps line at 300% was ps measuring itself, so I ignored it.
+Fix: pkill yes. Both jobs showed "Terminated".
+Verify: the top CPU users were mysqld 2.7% and kworker 1.1% and 0.3%, with no "yes" left. At 13:36:01 the load average was 1.42, 1.08, 0.61 and still falling. It was not yet back to the 0.13 baseline, because the load average is a moving average (m7-04-fixed).
+Not checked: a Zabbix CPU alert was not tested.
+Files: m7-04-before, m7-04-problem, m7-04-fixed
+Lesson: when load is high, sort processes by CPU to find the culprit, stop it, and expect the load average to fall slowly. 
+INCIDENT 5: CLOCK DRIFT (chrony stopped)
+Type: chrony stop is REAL. The drift was forced manually (sudo date -s "10 minutes ago"), so the drift is SIMULATED.
+Symptom: VM clock 10 minutes behind. A log line in /var/log/noc-alerts.log got a wrong time (15:26:45 instead of about 15:37).
+timedatectl: System clock synchronized: no, NTP service: inactive. RTC time still correct.
+Cause: chrony service stopped (sudo systemctl stop chrony), so nothing corrected the clock.
+chronyc tracking: 506 Cannot talk to daemon.
+Fix: sudo systemctl start chrony, then sudo chronyc makestep (200 OK).
+Proof: chronyc tracking offset 0.000002696 s slow, Leap status Normal. 
+timedatectl: synchronized yes, NTP service active, Local time = RTC time.
+Screenshots: m7-05-before.png, m7-05-problem-1.png, m7-05-problem-2.png, m7-05-problem-3.png, m7-05-fixed.png
+Not checked: Zabbix reaction to the time jump.
+
+INCIDENT 6 - SSH blocked by UFW (REAL, tested on NOC-SRV1)
+Symptom: ssh from Windows to 192.168.56.10 timed out on port 22. Ping still replied (0% loss).
+Baseline: SSH login worked before the incident (m7-06-baseline.png).
+Cause: the UFW rule "allow 22/tcp" was deleted. Default policy is deny incoming.
+Note: "ufw insert 1 deny 22/tcp" was skipped by UFW ("Skipping inserting existing rule"), so I deleted the allow rule instead.
+I did not find out why the insert was skipped.
+Diagnosis: sshd was listening on port 22 (ss -tlnp). "ufw status | grep 22" showed no rule. 
+So the service was fine and the firewall was the cause.
+Fix: sudo ufw allow 22/tcp (from the VirtualBox console).
+Verify: ssh from Windows worked again, whoami = noc (m7-06-recovered.png).
+Screenshots: m7-06-before, m7-06-baseline, m7-06-blocked, m7-06-failed, m7-06-diagnose, m7-06-fix, m7-06-recovered
+Lesson: if a host answers ping but one port times out, check the firewall and check that the service is listening.
+
+
+INCIDENT 7 - Wrong IP in netplan (REAL, tested on NOC-SRV1)
+Symptom: ssh from Windows to 192.168.56.10 timed out. Ping to 192.168.56.10 and to 192.168.57.10 both failed (100% loss).
+Cause: /etc/netplan/99-noc-static.yaml had 192.168.57.10/24 instead of 192.168.56.10/24. Windows is on 192.168.56.x, so it could not reach the VM.
+How I made it: backed up the file (sudo cp to ~/99-noc-static.yaml.bak), changed the address with sed, ran sudo netplan apply. 
+The apply cut my SSH session ("Connection reset").
+Diagnosis (VirtualBox window, not SSH): ip -br a show enp0s8 showed 192.168.57.10/24, and the netplan file had the same wrong address.
+Fix: sudo cp ~/99-noc-static.yaml.bak /etc/netplan/99-noc-static.yaml, then sudo netplan apply. enp0s8 showed 192.168.56.10/24 again.
+Verify: ping worked (0% loss) and ssh whoami returned noc.
+Difference from Incident 6: in Incident 6 ping worked and only port 22 failed (firewall). In Incident 7 ping failed too (wrong IP).
+Evidence type: screenshots of the VirtualBox window ().
+Files: m7-07-before, m7-07-wrongip, m7-07-applied, m7-07-failed, m7-07-diagnose, m7-07-fix, m7-07-recovered
+Lesson: after a netplan change, test from the VirtualBox window first, and keep a backup file. Check the subnet when a host stops answering ping.
+
+
+INCIDENT 8 - Switch port shutdown (SIMULATED, Packet Tracer)
+Symptom: BR1-PC1 (10.20.10.11) could not ping its gateway 10.20.10.1. Result: 4 sent, 0 received, 100% loss.
+Baseline: before the fault, ping to 10.20.10.1 worked, 0% loss (m7-08-baseline).
+Finding the port: on BR1-SW1, show interfaces status and show mac address-table showed the PC's MAC 00e0.a3a6.76e9 on port Fa0/1 (m7-08-ports).
+How I made it: on BR1-SW1, interface fastEthernet 0/1, then shutdown. Fa0/1 showed "disabled" (m7-08-shutdown).
+Diagnosis: show interfaces fastEthernet 0/1 said "administratively down, line protocol is down (disabled)". 
+This means someone shut the port on purpose. It is not a cable fault.
+Fix: interface fastEthernet 0/1, then no shutdown. Fa0/1 showed "connected".
+Verify: ping 10.20.10.1 from BR1-PC1 worked, 4 of 4 replies, 0% loss (m7-08-recovered).
+Evidence type: screenshots of Packet Tracer. This is a simulation, not real hardware.
+Files: m7-08-baseline, m7-08-ports, m7-08-shutdown, m7-08-failed, m7-08-diagnose, m7-08-fix, m7-08-recovered
+Lesson: when one PC loses the network, find its switch port with the MAC table, then check if the port is "administratively down" or just "notconnect".
+
+
+INCIDENT 9 - Wrong VLAN on a port (SIMULATED, Packet Tracer)
+Symptom: HO-PC1 (10.10.10.11) could not ping its gateway 10.10.10.1. Result: 4 sent, 0 received, 100% loss. The link stayed up (Fa0/1 still "connected").
+Baseline: before the fault, ping to 10.10.10.1 worked, 0% loss (m7-09-baseline).
+Finding the port: on HO-SW1, show mac address-table showed HO-PC1's MAC 0004.9a37.c491 in VLAN 10 on Fa0/1 (m7-09-ports).
+How I made it: on HO-SW1, interface fastEthernet 0/1, then switchport access vlan 20 (m7-09-wrongvlan).
+Diagnosis: show interfaces fastEthernet 0/1 switchport said Access Mode VLAN 20 (SERVERS). show vlan id 10 listed only Fa0/2.
+ HO-PC1 has a VLAN 10 address, so the port was in the wrong VLAN. The cable and port were fine (m7-09-diagnose).
+Fix: interface fastEthernet 0/1, then switchport access vlan 10. show vlan brief showed Fa0/1 and Fa0/2 in VLAN 10, Fa0/3 in VLAN 20 (m7-09-fix).
+Verify: ping 10.10.10.1 from HO-PC1 worked, 4 of 4 replies, 0% loss (m7-09-recovered).
+Evidence type: screenshots of Packet Tracer. This is a simulation, not real hardware.
+Files: m7-09-before, m7-09-baseline, m7-09-ports, m7-09-wrongvlan, m7-09-wrongvlan2, m7-09-failed, m7-09-diagnose, m7-09-fix, m7-09-recovered
+Lesson: if the link light is green but the PC cannot reach its gateway, check the port's VLAN. Compare it with the PC's subnet.
+
+
+INCIDENT 10 - OSPF neighbor down (SIMULATED, Packet Tracer)
+Symptom: BR1-PC1 (10.20.10.11) could not reach HO-PC1 (10.10.10.11). 
+Ping result: 4 x "Destination host unreachable" from 10.20.10.1, 100% loss (m7-10-failed). Ping to its own gateway 10.20.10.1 still worked, 0% loss.
+Baseline: before the fault, BR-R1 had OSPF neighbor 172.16.2.1 in state FULL on Gi0/1, and 4 OSPF routes.
+ Ping to 10.10.10.11 worked, 0% loss, TTL=126 (m7-10-before, m7-10-baseline).
+How I made it: on BR-R1, interface gigabitEthernet 0/1, then shutdown. OSPF log: neighbor 172.16.2.1 went from FULL to DOWN. 
+show ip ospf neighbor and show ip route ospf showed nothing (m7-10-shutdown).
+Diagnosis: show interfaces gigabitEthernet 0/1 said "administratively down, line protocol is down (disabled)". 
+show ip ospf interface brief listed only Gig0/0. So the link to HO-R1 was shut on purpose. It was not a cable fault and not an OSPF setting fault (m7-10-diagnose).
+Fix: interface gigabitEthernet 0/1, then no shutdown. Log showed LOADING to FULL. Four OSPF routes came back via 172.16.1.1 (m7-10-fix).
+Verify: show ip ospf neighbor showed 172.16.2.1 FULL/DR (m7-10-neighbor). Ping from BR1-PC1 to 10.10.10.11: 3 of 4 replies, 
+the first request timed out while the path settled (m7-10-recovered).
+Evidence type: screenshots of Packet Tracer. This is a simulation, not real hardware.
+Files: m7-10-before, m7-10-baseline, m7-10-shutdown, m7-10-failed, m7-10-diagnose, m7-10-fix, m7-10-neighbor, m7-10-recovered
+Lesson: when a site can reach its own gateway but not other sites, check the routing neighbor and the WAN interface. "administratively down" means someone shut it.
+
+
+SECURITY HARDENING: DEFAULT SNMP COMMUNITY (real)
+
+Found (29 Nov 2026): Nmap showed "(public)" on UDP 161.
+Cause: Ubuntu default lines 71 and 72 in /etc/snmp/snmpd.conf
+allowed community "public" (system group only).
+
+Fix (24 Dec 2026): took VM snapshot before-hardening, backed up
+the file to /root/snmpd.conf.before-hardening, commented out
+lines 71 and 72, restarted snmpd.
+
+Tests after the fix:
+- snmpget with public, from the VM: no response
+- snmpget with noclab, from the VM: returned "noc-srv1"
+- Zabbix: SNMP badge green, latest data updating
+- Nmap from Windows: 161/udp open, "(public)" no longer shown
+
+Limits: SNMPv2c still sends the community in clear text.
+SNMPv3 would be the next improvement (not done).
+IPv6 and access from outside 192.168.56.0/24 were not tested.
+
+Screenshots: m7-00-nmap-sv-public, m7-00b-public-limited,
+m7-00b-snmpd-conf-public, m8-01 to m8-06
