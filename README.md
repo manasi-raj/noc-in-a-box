@@ -1,7 +1,4 @@
-# noc-in-a-box
-NOC L1 home lab: monitoring, 10 incidents and SNMP hardening
 # NOC in a Box
-
 NOC L1 home lab for monitoring and troubleshooting practice.
 
 - [Final report](final-report.txt)
